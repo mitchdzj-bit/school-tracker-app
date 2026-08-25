@@ -1,0 +1,18 @@
+{
+  "name": "school-tracker-app",
+  "version": "1.0.0",
+  "description": "School Briefing Tracker",
+  "main": "server.js",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "googleapis": "^118.0.0",
+    "google-auth-library": "^9.0.0"
+  },
+  "engines": {
+    "node": "18.x"
+  }
+}

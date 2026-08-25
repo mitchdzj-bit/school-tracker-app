@@ -1,0 +1,39 @@
+name: Deploy to Vercel
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: 18
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v1
+        with:
+          workload_identity_provider: "projects/919989943064/locations/global/workloadIdentityPools/school-tracker-pool/providers/vercel-provider"
+          service_account: "school-tracker-app@project-91c91590-432d-4c52-bc2.iam.gserviceaccount.com"
+
+      - name: Get Google Cloud credentials
+        run: |
+          gcloud auth application-default print-access-token > /tmp/token.txt
+          echo "GOOGLE_CLOUD_TOKEN=$(cat /tmp/token.txt)" >> $GITHUB_ENV
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Deploy to Vercel
+        run: npx vercel deploy --prod --token ${{ secrets.VERCEL_TOKEN }}
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
