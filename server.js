@@ -234,3 +234,12 @@ app.post("/api/update-status", async (req, res) => {
 app.listen(port, () => {
   console.log(`School Tracker running on port ${port}`);
 });
+
+// TEST ENDPOINT
+app.get("/test", async (req, res) => {
+  const today = formatDate(new Date());
+  const { data, error } = await supabase
+    .from("briefings")
+    .select("*");
+  res.json({ today, data, error });
+});
