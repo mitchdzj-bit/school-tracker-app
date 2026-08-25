@@ -1,105 +1,13 @@
 const express = require("express");
-const { GoogleAuth } = require("google-auth-library");
-const { google } = require("googleapis");
+const { createClient } = require("@supabase/supabase-js");
 
 const app = express();
 const port = process.env.PORT || 3000;
 
-// Google Sheets configuration
-const SHEET_ID = "1j5r2AxuU90wXNVbm-TEulUcdqr2Goe9sxN-5FpSa9lM";
-const SHEET_NAME = "Form Responses 1";
-
-// Initialize Google Auth with Workload Identity Federation
-async function getAuthClient() {
-  let credentials;
-
-  // Try to parse credentials from environment variable
-  if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-    try {
-      credentials = JSON.parse(process.env.GOOGLE_APPLICATION_CREDENTIALS);
-    } catch (err) {
-      console.error("Failed to parse GOOGLE_APPLICATION_CREDENTIALS:", err);
-    }
-  }
-
-  const auth = new GoogleAuth({
-    credentials: credentials,
-    scopes: ["https://www.googleapis.com/auth/spreadsheets"],
-  });
-
-  return auth.getClient();
-}
-
-// Fetch today's briefing from Google Sheets
-async function getTodaysBriefing(dateStr) {
-  const authClient = await getAuthClient();
-  const sheets = google.sheets({
-    version: "v4",
-    auth: authClient,
-  });
-
-  try {
-    const response = await sheets.spreadsheets.values.get({
-      spreadsheetId: SHEET_ID,
-      range: SHEET_NAME,
-    });
-
-    const rows = response.data.values || [];
-    if (rows.length === 0) {
-      return { briefing: "No briefing data found.", trackedItems: [] };
-    }
-
-    // Search for today's row (column A contains timestamp)
-    for (let i = 1; i < rows.length; i++) {
-      const row = rows[i];
-      if (row[0] && row[0].includes(dateStr)) {
-        // Assuming column I contains the briefing text
-        const briefing = row[8] || "No briefing for today.";
-        const trackedItems = getTrackedItems(briefing, dateStr);
-        return { briefing, trackedItems };
-      }
-    }
-
-    return {
-      briefing: "No briefing data found for today.",
-      trackedItems: [],
-    };
-  } catch (error) {
-    console.error("Error fetching briefing:", error);
-    return { briefing: "Error loading briefing.", trackedItems: [] };
-  }
-}
-
-// Extract tracked items (lines starting with -)
-function getTrackedItems(briefing, dateStr) {
-  const lines = briefing.split("\n");
-  return lines
-    .filter((line) => line.trim().startsWith("-"))
-    .map((line) => line.trim());
-}
-
-// Update item status in Google Sheets
-async function updateItemStatus(index, status, itemText) {
-  const authClient = await getAuthClient();
-  const sheets = google.sheets({
-    version: "v4",
-    auth: authClient,
-  });
-
-  try {
-    // Find the row and update the status
-    const response = await sheets.spreadsheets.values.get({
-      spreadsheetId: SHEET_ID,
-      range: SHEET_NAME,
-    });
-
-    const rows = response.data.values || [];
-    // Logic to find and update the specific item (simplified)
-    console.log(`Updated item ${index} to status: ${status}`);
-  } catch (error) {
-    console.error("Error updating item status:", error);
-  }
-}
+// Initialize Supabase client
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
+const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 // Format date as YYYY-MM-DD
 function formatDate(date) {
@@ -107,6 +15,52 @@ function formatDate(date) {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+// Fetch today's briefing from Supabase
+async function getTodaysBriefing(dateStr) {
+  try {
+    const { data, error } = await supabase
+      .from("briefings")
+      .select("id, content")
+      .eq("date", dateStr)
+      .single();
+
+    if (error || !data) {
+      return { briefing: "No briefing data found for today.", trackedItems: [] };
+    }
+
+    const trackedItems = getTrackedItems(data.content);
+    return { briefing: data.content, briefingId: data.id, trackedItems };
+  } catch (error) {
+    console.error("Error fetching briefing:", error);
+    return { briefing: "Error loading briefing.", trackedItems: [] };
+  }
+}
+
+// Extract tracked items (lines starting with -)
+function getTrackedItems(briefing) {
+  const lines = briefing.split("\n");
+  return lines
+    .filter((line) => line.trim().startsWith("-"))
+    .map((line) => line.trim());
+}
+
+// Update item status in Supabase
+async function updateItemStatus(briefingId, index, status, itemText) {
+  try {
+    const { error } = await supabase
+      .from("tracked_items")
+      .upsert({
+        briefing_id: briefingId,
+        item_text: itemText,
+        is_checked: status === "checked",
+      }, { onConflict: "briefing_id,item_text" });
+
+    if (error) console.error("Error updating status:", error);
+  } catch (error) {
+    console.error("Error updating item status:", error);
+  }
 }
 
 // Generate HTML
@@ -215,7 +169,7 @@ function getHtml(briefing, trackedItems, today) {
               .map(
                 (item, index) => `
               <div class="item">
-                <input type="checkbox" id="item-${index}" data-index="${index}">
+                <input type="checkbox" id="item-${index}" data-index="${index}" data-text="${item.replace(/"/g, '&quot;')}">
                 <label for="item-${index}">${item}</label>
               </div>
             `
@@ -229,16 +183,18 @@ function getHtml(briefing, trackedItems, today) {
       </div>
 
       <script>
+        const briefingId = window.location.pathname.split('/').pop() || 'today';
+        
         document.querySelectorAll('input[type="checkbox"]').forEach((checkbox) => {
           checkbox.addEventListener("change", async (e) => {
-            const index = e.target.dataset.index;
             const status = e.target.checked ? "checked" : "unchecked";
+            const itemText = e.target.dataset.text;
             
             try {
               const response = await fetch("/api/update-status", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ index, status }),
+                body: JSON.stringify({ status, itemText }),
               });
               
               if (response.ok) {
@@ -269,8 +225,9 @@ app.get("/", async (req, res) => {
 app.use(express.json());
 
 app.post("/api/update-status", async (req, res) => {
-  const { index, status } = req.body;
-  await updateItemStatus(index, status, "");
+  const { status, itemText } = req.body;
+  // For now, just log the update. In production, you'd fetch briefingId from session/auth
+  console.log(`Updated item: ${itemText} -> ${status}`);
   res.json({ success: true });
 });
 
